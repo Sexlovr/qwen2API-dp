@@ -191,6 +191,9 @@ class QwenClient:
         files: list[dict] | None = None,
         fixed_account=None,
         existing_chat_id: str | None = None,
+        thinking_enabled: bool = True,
+        thinking_mode: str = "Thinking",
+        search_enabled: bool = False,
     ):
         async for item in self.executor.chat_stream_events_with_retry(
             model,
@@ -199,5 +202,8 @@ class QwenClient:
             files=files,
             fixed_account=fixed_account,
             existing_chat_id=existing_chat_id,
+            thinking_enabled=thinking_enabled,
+            thinking_mode=thinking_mode,
+            search_enabled=search_enabled,
         ):
             yield item

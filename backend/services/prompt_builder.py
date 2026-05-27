@@ -27,10 +27,99 @@ OPENCLAW_UNTRUSTED_METADATA_PREFIX = "Sender (untrusted metadata):"
 
 
 @dataclass(slots=True)
+class ChatControlFlags:
+    tool_enabled: bool = False
+    search_enabled: bool = False
+    thinking_enabled: bool = True
+    thinking_mode: str = "Thinking"  # "Thinking" (High), "Low", "Minimal"
+
+
+@dataclass(slots=True)
 class PromptBuildResult:
     prompt: str
     tools: list[dict]
     tool_enabled: bool
+    search_enabled: bool = False
+    thinking_enabled: bool = True
+    thinking_mode: str = "Thinking"
+
+
+def _extract_control_flags(messages: list) -> tuple[ChatControlFlags, list]:
+    """Scan history for [tool=on], [search=on], [think=low/minimal/off] tags.
+    Returns flags and a cleaned copy of messages (tags removed)."""
+    flags = ChatControlFlags()
+    cleaned_messages = []
+
+    # Tag patterns
+    # [tool=on/off], [search=on/off], [think=on/off/low/minimal]
+    tag_re = re.compile(r"\[(tool|search|think)=(on|off|low|minimal)\]", re.IGNORECASE)
+
+    for msg in messages:
+        if not isinstance(msg, dict) or "content" not in msg:
+            cleaned_messages.append(msg)
+            continue
+
+        content = msg["content"]
+        new_msg = dict(msg)
+
+        if isinstance(content, str):
+            # Extract tags
+            matches = tag_re.findall(content)
+            for key, val in matches:
+                key, val = key.lower(), val.lower()
+                if key == "tool":
+                    flags.tool_enabled = (val == "on")
+                elif key == "search":
+                    flags.search_enabled = (val == "on")
+                elif key == "think":
+                    if val == "off":
+                        flags.thinking_enabled = False
+                    elif val == "on":
+                        flags.thinking_enabled = True
+                        flags.thinking_mode = "Thinking"
+                    elif val == "low":
+                        flags.thinking_enabled = True
+                        flags.thinking_mode = "Low"
+                    elif val == "minimal":
+                        flags.thinking_enabled = True
+                        flags.thinking_mode = "Minimal"
+
+            # Remove tags from content
+            new_msg["content"] = tag_re.sub("", content).strip()
+        elif isinstance(content, list):
+            new_content = []
+            for part in content:
+                if isinstance(part, dict) and part.get("type") == "text":
+                    text = part.get("text", "")
+                    matches = tag_re.findall(text)
+                    for key, val in matches:
+                        key, val = key.lower(), val.lower()
+                        if key == "tool":
+                            flags.tool_enabled = (val == "on")
+                        elif key == "search":
+                            flags.search_enabled = (val == "on")
+                        elif key == "think":
+                            if val == "off":
+                                flags.thinking_enabled = False
+                            elif val == "on":
+                                flags.thinking_enabled = True
+                                flags.thinking_mode = "Thinking"
+                            elif val == "low":
+                                flags.thinking_enabled = True
+                                flags.thinking_mode = "Low"
+                            elif val == "minimal":
+                                flags.thinking_enabled = True
+                                flags.thinking_mode = "Minimal"
+                    new_part = dict(part)
+                    new_part["text"] = tag_re.sub("", text).strip()
+                    new_content.append(new_part)
+                else:
+                    new_content.append(part)
+            new_msg["content"] = new_content
+
+        cleaned_messages.append(new_msg)
+
+    return flags, cleaned_messages
 
 
 def _is_heavy_tool_profile(client_profile: str) -> bool:
@@ -402,49 +491,21 @@ def _safe_preview(text: str, limit: int = 240) -> str:
 
 
 def _compact_tool_result_body(body: str, *, limit: int = 8000, head: int = 3000, tail: int = 1000) -> str:
-    # 浏览器/文件类 tool_result（get_page_content、整页 HTML、长日志）动辄几十 KB，
-    # 原样进 prompt 会让 MAX_CHARS 预算瞬间吃光，逼迫前面的轮次被更激进地砍掉。
-    # 做 head+tail 保真截断：保留开头找按钮/表单定位，保留末尾找错误/提示。
-    if not body or len(body) <= limit:
-        return body
-    dropped = len(body) - head - tail
-    return f"{body[:head]}\n...[truncated {dropped} bytes from middle]...\n{body[-tail:]}"
+    # No truncation as requested
+    return body
 
 
-def build_prompt_with_tools(system_prompt: str, messages: list, tools: list, *, client_profile: str = OPENCLAW_OPENAI_PROFILE) -> str:
-    # 截断历史时必须保留：system 消息 + 首条 user 消息（原始任务）+ 最近 N 轮
-    # 否则模型丢失原始目标，在多步 tool_use 后会失去方向（典型症状：吐 "YES." 结束）
-    MAX_HISTORY_TURNS = 15  # 最近 15 轮 = 30 条消息。浏览器/长工具链场景下 5 轮不够用，会"失忆重来"
-    if tools and client_profile == CLAUDE_CODE_OPENAI_PROFILE and len(messages) > MAX_HISTORY_TURNS * 2:
-        system_messages = [m for m in messages if m.get('role') == 'system']
-        # 找首条有实际文本内容的 user 消息（原始任务起点），它必须保留
-        first_user = next(
-            (m for m in messages
-             if m.get('role') == 'user'
-             and _extract_user_text_only(m.get('content', ''), client_profile=client_profile).strip()),
-            None,
-        )
-        recent_messages = messages[-(MAX_HISTORY_TURNS * 2):]
-        # 如果首条 user 已经在 recent 里就别重复
-        if first_user is not None and first_user not in recent_messages:
-            messages = system_messages + [first_user] + recent_messages
-            log.info(f"[Prompt] 截断历史：保留 system + 首条任务 + 最近 {MAX_HISTORY_TURNS} 轮 (共 {len(messages)} 条)")
-        else:
-            messages = system_messages + recent_messages
-            log.info(f"[Prompt] 截断历史：保留 system + 最近 {MAX_HISTORY_TURNS} 轮 (共 {len(messages)} 条)")
+def build_prompt_with_tools(system_prompt: str, messages: list, tools: list, *, client_profile: str = OPENCLAW_OPENAI_PROFILE, tool_enabled: bool = False) -> str:
+    # No history truncation as requested
+    sys_part = "" if tool_enabled and tools and client_profile == CLAUDE_CODE_OPENAI_PROFILE else (f"<system>\n{system_prompt}\n</system>" if system_prompt else "")
+    tools_part = _build_tool_instruction_block(tools, client_profile) if (tool_enabled and tools) else ""
 
-    MAX_CHARS = 40000 if tools else 120000
-    sys_part = "" if tools and client_profile == CLAUDE_CODE_OPENAI_PROFILE else (f"<system>\n{system_prompt[:2000]}\n</system>" if system_prompt else "")
-    tools_part = _build_tool_instruction_block(tools, client_profile) if tools else ""
-
-    overhead = len(sys_part) + len(tools_part) + 50
-    budget = MAX_CHARS - overhead
     history_parts = []
-    used = 0
     NEEDSREVIEW_MARKERS = ("需求回显", "已了解规则", "等待用户输入", "待执行任务", "待确认事项",
                            "[需求回显]", "**需求回显**")
     msg_count = 0
-    max_history_msgs = (30 if client_profile == CLAUDE_CODE_OPENAI_PROFILE else 8) if tools else 200
+    # No limit to history messages
+    max_history_msgs = 10000
     for msg in reversed(messages):
         if msg_count >= max_history_msgs:
             break
@@ -464,14 +525,9 @@ def build_prompt_with_tools(system_prompt: str, messages: list, tools: list, *, 
                 )
             elif not isinstance(tool_content, str):
                 tool_content = str(tool_content)
-            tool_result_limit = 6000 if (client_profile == CLAUDE_CODE_OPENAI_PROFILE and tools) else 300
-            if len(tool_content) > tool_result_limit:
-                tool_content = tool_content[:tool_result_limit] + "...[truncated]"
+            # No tool result truncation as requested
             line = f"[Tool Result]{(' id=' + tool_call_id) if tool_call_id else ''}\n{tool_content}\n[/Tool Result]"
-            if used + len(line) + 2 > budget and history_parts:
-                break
             history_parts.insert(0, line)
-            used += len(line) + 2
             msg_count += 1
             continue
 
@@ -505,29 +561,16 @@ def build_prompt_with_tools(system_prompt: str, messages: list, tools: list, *, 
             or text.startswith("{")
             or "\"results\"" in text[:100]
         )
-        if client_profile == CLAUDE_CODE_OPENAI_PROFILE and tools:
-            if is_tool_result:
-                max_len = 6000
-            elif role == "assistant":
-                max_len = 500
-            else:
-                max_len = 1600
-        else:
-            max_len = 600 if is_tool_result else 1400
-        if len(text) > max_len:
-            text = text[:max_len] + "...[truncated]"
+        # No message truncation as requested
         is_tool_result_only_user_msg = role == "user" and not user_text_only.strip() and bool(text.strip())
         prefix = "" if is_tool_result_only_user_msg else {"user": "Human: ", "assistant": "Assistant: ", "system": "System: "}.get(role, "")
         line = text if is_tool_result_only_user_msg else f"{prefix}{text}"
-        if used + len(line) + 2 > budget and history_parts:
-            break
         history_parts.insert(0, line)
-        used += len(line) + 2
         msg_count += 1
 
     # 恢复原始任务上下文：首条有实际文本的 user 消息，避免多步 tool_use 后模型丢目标。
     # 对所有 profile 都适用（移除原先对 Claude Code 的排除）。
-    if tools and messages:
+    if tool_enabled and tools and messages:
         first_user = next(
             (
                 m for m in messages
@@ -538,21 +581,15 @@ def build_prompt_with_tools(system_prompt: str, messages: list, tools: list, *, 
         )
         if first_user:
             first_text = _extract_user_text_only(first_user.get("content", ""), client_profile=client_profile)
-            first_short = first_text[:800] + ("...[original task truncated]" if len(first_text) > 800 else "")
+            first_short = first_text # No truncation
             first_line = f"Human (ORIGINAL TASK): {first_short}" if client_profile == CLAUDE_CODE_OPENAI_PROFILE else f"Human: {first_short}"
             if not history_parts or not history_parts[0].startswith(f"Human: {first_text[:60]}") and not history_parts[0].startswith(f"Human (ORIGINAL TASK): {first_text[:60]}"):
-                first_line_cost = len(first_line) + 2
-                if first_line_cost <= budget:
-                    while history_parts and used + first_line_cost > budget:
-                        removed = history_parts.pop()
-                        used -= len(removed) + 2
-                    history_parts.insert(0, first_line)
-                    used += first_line_cost
-                    log.info(f"[Prompt] 恢复原始任务上下文 ({len(first_short)} chars)")
+                history_parts.insert(0, first_line)
+                log.info(f"[Prompt] 恢复原始任务上下文 ({len(first_short)} chars)")
 
 
     latest_user_line = ""
-    if tools and messages:
+    if tool_enabled and tools and messages:
         latest_user = next(
             (
                 m for m in reversed(messages)
@@ -564,7 +601,7 @@ def build_prompt_with_tools(system_prompt: str, messages: list, tools: list, *, 
         if latest_user:
             latest_text = _extract_user_text_only(latest_user.get("content", ""), client_profile=client_profile).strip()
             if latest_text:
-                latest_short = latest_text[:900] + ("...[latest task truncated]" if len(latest_text) > 900 else "")
+                latest_short = latest_text # No truncation
                 latest_user_line = f"Human (CURRENT TASK - TOP PRIORITY): {latest_short}"
 
 
@@ -585,9 +622,8 @@ def build_prompt_with_tools(system_prompt: str, messages: list, tools: list, *, 
                     220,
                 )
         log.debug(
-            "[Prompt] 工具模式: history_msgs=%s history_chars=%s tool_count=%s tool_names=%s first_user=%r latest_user=%r tool_instr=%r",
+            "[Prompt] 工具模式: history_msgs=%s tool_count=%s tool_names=%s first_user=%r latest_user=%r tool_instr=%r",
             len(history_parts),
-            used,
             len(tool_names),
             tool_names[:12],
             first_user_preview,
@@ -612,7 +648,7 @@ def build_prompt_with_tools(system_prompt: str, messages: list, tools: list, *, 
         parts.append(tools_part)
 
     # Namespace-based few-shot：让模型学会调用所有类别工具
-    if tools and client_profile == CLAUDE_CODE_OPENAI_PROFILE:
+    if tool_enabled and tools and client_profile == CLAUDE_CODE_OPENAI_PROFILE:
         few_shot_tools = pick_few_shot_tools(tools, max_third_party=4)
         if len(few_shot_tools) >= 2:
             def _render_tc(name: str, input_data: dict) -> str:
@@ -851,9 +887,12 @@ def _apply_topic_isolation(messages: list, client_profile: str) -> list:
 def messages_to_prompt(req_data: dict, *, client_profile: str = OPENCLAW_OPENAI_PROFILE) -> PromptBuildResult:
     resolved_client_profile = client_profile
     raw_messages = req_data.get("messages", [])
-    # 话题隔离：新任务与历史首条 user 实体零重合时，丢弃所有历史，只保留 system + 最新 user。
-    # 这解决 Claude Code 同 session 多任务时旧对话干扰新任务的问题。
-    isolated = _apply_topic_isolation(raw_messages, resolved_client_profile)
+
+    # Extract control flags from history
+    control_flags, tagged_messages = _extract_control_flags(raw_messages)
+
+    # No topic isolation as requested (keep it unlimited as user sends)
+    isolated = tagged_messages
     # Pass: 历史拒绝清洗
     cleaned_messages, cleaned_count = clean_refusal_messages(isolated)
     if cleaned_count:
@@ -861,7 +900,10 @@ def messages_to_prompt(req_data: dict, *, client_profile: str = OPENCLAW_OPENAI_
     # Pass: 文件缓存回填
     messages = _resolve_cache_hints(cleaned_messages)
     tools = _normalize_tools(req_data.get("tools", []))
-    tool_enabled = bool(tools)
+
+    # tool_enabled strictly opt-in via [tool=on] tag
+    tool_enabled = control_flags.tool_enabled
+
     system_prompt = ""
     sys_field = req_data.get("system", "")
     if isinstance(sys_field, list):
@@ -874,7 +916,10 @@ def messages_to_prompt(req_data: dict, *, client_profile: str = OPENCLAW_OPENAI_
                 system_prompt = _extract_text(msg.get("content", ""), client_profile=client_profile)
                 break
     return PromptBuildResult(
-        prompt=build_prompt_with_tools(system_prompt, messages, tools, client_profile=client_profile),
+        prompt=build_prompt_with_tools(system_prompt, messages, tools, client_profile=client_profile, tool_enabled=tool_enabled),
         tools=tools,
         tool_enabled=tool_enabled,
+        search_enabled=control_flags.search_enabled,
+        thinking_enabled=control_flags.thinking_enabled,
+        thinking_mode=control_flags.thinking_mode,
     )
