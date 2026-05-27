@@ -53,6 +53,9 @@ class CLIProxy:
             tool_names=tool_names,
             tool_name_registry=build_tool_name_registry(tool_names),
             tool_enabled=prompt_result.tool_enabled,
+            search_enabled=prompt_result.search_enabled,
+            thinking_enabled=prompt_result.thinking_enabled,
+            thinking_mode=prompt_result.thinking_mode,
         )
 
     @staticmethod
@@ -89,6 +92,9 @@ class CLIProxy:
             tool_names=tool_names,
             tool_name_registry=build_tool_name_registry(tool_names),
             tool_enabled=prompt_result.tool_enabled,
+            search_enabled=prompt_result.search_enabled,
+            thinking_enabled=prompt_result.thinking_enabled,
+            thinking_mode=prompt_result.thinking_mode,
         )
 
     @staticmethod

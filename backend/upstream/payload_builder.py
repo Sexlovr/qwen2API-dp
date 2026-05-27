@@ -14,17 +14,30 @@ CUSTOM_TOOL_COMPAT_FEATURE_CONFIG = {
     "plugins_enabled": False,
 }
 
-CUSTOM_TOOL_LOW_LATENCY_OVERRIDES = {
-    "thinking_enabled": False,
-    "auto_thinking": False,
-}
-
-
-def build_chat_payload(chat_id: str, model: str, content: str, has_custom_tools: bool = False, files: list[dict] | None = None) -> dict:
+def build_chat_payload(
+    chat_id: str,
+    model: str,
+    content: str,
+    has_custom_tools: bool = False,
+    files: list[dict] | None = None,
+    thinking_enabled: bool = True,
+    thinking_mode: str = "Thinking",
+    search_enabled: bool = False,
+) -> dict:
     ts = int(time.time())
+
+    # Map our internal thinking_mode labels to upstream labels
+    # Internal: Thinking (High), Low, Minimal
+    # Upstream labels usually: Thinking (High), Low (Minimal/Low), Auto
+    # Default is High (Thinking)
+    upstream_thinking_mode = thinking_mode if thinking_enabled else "Auto"
+
     feature_config = {
         **CUSTOM_TOOL_COMPAT_FEATURE_CONFIG,
-        **(CUSTOM_TOOL_LOW_LATENCY_OVERRIDES if has_custom_tools else {}),
+        "thinking_enabled": thinking_enabled,
+        "auto_thinking": thinking_enabled,
+        "thinking_mode": upstream_thinking_mode,
+        "auto_search": search_enabled,
         # Our Anthropic/OpenAI bridge relies on textual JSON/XML tool directives
         # that are parsed locally. Enabling Qwen native function_calling here causes
         # upstream interception such as `Tool Read/Bash does not exists.` for custom

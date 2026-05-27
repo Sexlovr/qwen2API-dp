@@ -370,6 +370,10 @@ async def collect_completion_run(
     capture_events: bool = True,
     on_delta: Callable[[dict[str, Any], str | None, list[dict[str, Any]] | None], Awaitable[None]] | None = None,
 ) -> RuntimeExecutionResult:
+    # Propagate thinking and search flags from request
+    thinking_enabled = getattr(request, 'thinking_enabled', True)
+    thinking_mode = getattr(request, 'thinking_mode', 'Thinking')
+    search_enabled = getattr(request, 'search_enabled', False)
     chat_id = None
     acc = None
     answer_fragments: list[str] = []
@@ -495,6 +499,9 @@ async def collect_completion_run(
         files=getattr(request, "upstream_files", None),
         fixed_account=getattr(request, "bound_account", None),
         existing_chat_id=getattr(request, "upstream_chat_id", None),
+        thinking_enabled=thinking_enabled,
+        thinking_mode=thinking_mode,
+        search_enabled=search_enabled,
     ):
         if item.get("type") == "meta":
             chat_id = item.get("chat_id")
